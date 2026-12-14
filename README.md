@@ -1,5 +1,7 @@
 # reproof
 
+[![Crates.io](https://img.shields.io/crates/v/reproof.svg)](https://crates.io/crates/reproof)
+[![Docs.rs](https://docs.rs/reproof/badge.svg)](https://docs.rs/reproof)
 [![CI](https://github.com/omimibot/reproof/actions/workflows/ci.yml/badge.svg)](https://github.com/omimibot/reproof/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![MSRV: 1.75](https://img.shields.io/badge/MSRV-1.75-orange.svg)](https://www.rust-lang.org)
@@ -54,20 +56,22 @@ Patterns: 1  Findings: 0  Candidates: 0  Diagnostics: 0
 
 ## Installation
 
+### From crates.io (recommended)
+
+```bash
+cargo install reproof
+# or prebuilt binary without compiling:
+cargo binstall reproof
+```
+
+### Prebuilt binaries (GitHub Releases)
+
+Download archives for Linux (`x86_64`), macOS (`aarch64`), or Windows (`x86_64`) from [GitHub Releases](https://github.com/omimibot/reproof/releases).
+
 ### From source (GitHub)
 
 ```bash
 cargo install --git https://github.com/omimibot/reproof.git
-```
-
-### Prebuilt binaries (GitHub Releases / `cargo-binstall`)
-
-Download the archive for Linux (`x86_64`), macOS (`aarch64`), or Windows (`x86_64`) from [GitHub Releases](https://github.com/omimibot/reproof/releases), or once published to crates.io:
-
-```bash
-cargo install reproof
-# or without compiling:
-cargo binstall reproof
 ```
 
 ### As a Rust library
