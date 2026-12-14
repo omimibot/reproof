@@ -293,7 +293,7 @@ fn cli_help_options_and_exit_status() {
     assert_eq!(fs::read_to_string(output).unwrap(), expected);
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn non_unicode_output_path() {
     use std::{

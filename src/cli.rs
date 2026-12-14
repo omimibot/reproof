@@ -258,24 +258,11 @@ fn collision<'a>(
     out: &Path,
     inputs: impl Iterator<Item = &'a PathBuf>,
 ) -> Result<Option<fs::Metadata>, String> {
-    let mut part = PathBuf::new();
-    for component in out.components() {
-        part.push(component);
-        if matches!(component, std::path::Component::Prefix(_)) {
-            continue;
-        }
-        match fs::symlink_metadata(&part) {
-            Ok(meta) if is_link(&meta) => {
-                return Err(format!("refusing symlink output {}", part.display()))
-            }
-            Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                return Err(format!("metadata {}: {e}", part.display()))
-            }
-            _ => {}
-        }
-    }
     let existing = match fs::symlink_metadata(out) {
-        Ok(meta) if !meta.is_file() || is_link(&meta) => {
+        Ok(meta) if is_link(&meta) => {
+            return Err(format!("refusing symlink output {}", out.display()))
+        }
+        Ok(meta) if !meta.is_file() => {
             return Err(format!("refusing non-regular output {}", out.display()))
         }
         Ok(meta) => Some(meta),

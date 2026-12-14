@@ -249,17 +249,6 @@ fn visit(
     out: &mut ScanReport,
     budget: &mut ScanBudget,
 ) -> Result<(), (&'static str, io::Error)> {
-    let mut component = PathBuf::new();
-    for part in p.components() {
-        component.push(part);
-        if matches!(part, std::path::Component::Prefix(_)) {
-            continue;
-        }
-        if is_link(&fs::symlink_metadata(&component).map_err(|e| ("metadata", e))?) {
-            out.skip("symlink");
-            return Ok(());
-        }
-    }
     let meta = fs::symlink_metadata(p).map_err(|e| ("metadata", e))?;
     if is_link(&meta) {
         out.skip("symlink");

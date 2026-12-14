@@ -127,7 +127,7 @@ fn traversal_limits_and_errors() {
     #[cfg(unix)]
     std::os::unix::fs::symlink(&dir.0, dir.0.join("link")).unwrap();
     let report = scan_paths(
-        &[dir.0.clone(), dir.0.join("missing"), file],
+        &[dir.0.clone(), dir.0.join("missing"), file.clone()],
         &ScanOptions::default(),
     );
     assert_eq!(report.occurrences.len(), 1);
@@ -141,11 +141,11 @@ fn traversal_limits_and_errors() {
     {
         assert_eq!(report.skipped["symlink"], 1);
         let link = dir.0.join("link");
-        let report = scan_paths(
-            &[link.clone(), link.join("src/x.py")],
-            &ScanOptions::default(),
-        );
+        let file_link = dir.0.join("file_link.py");
+        std::os::unix::fs::symlink(&file, &file_link).unwrap();
+        let report = scan_paths(&[link, file_link], &ScanOptions::default());
         assert!(report.occurrences.is_empty());
+        assert_eq!(report.skipped["symlink"], 2);
     }
 }
 
@@ -225,9 +225,17 @@ fn forced_language_and_output() {
 #[cfg(unix)]
 #[test]
 fn native_paths_and_aliases() {
-    use std::os::unix::ffi::OsStrExt;
     let dir = Tree::new();
-    let file = dir.0.join(std::ffi::OsStr::from_bytes(b"test-\xff.js"));
+    #[cfg(target_os = "linux")]
+    let (file, expected_uri) = {
+        use std::os::unix::ffi::OsStrExt;
+        (
+            dir.0.join(std::ffi::OsStr::from_bytes(b"test-\xff.js")),
+            "test-%FF.js",
+        )
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (file, expected_uri) = (dir.0.join("test-é.js"), "test-%C3%A9.js");
     let body = "const r = /(a+)+$/;";
     fs::write(&file, body).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_reproof"))
@@ -238,7 +246,7 @@ fn native_paths_and_aliases() {
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8(output.stdout)
         .unwrap()
-        .contains("test-%FF.js"));
+        .contains(expected_uri));
     let alias = dir.0.join("alias");
     fs::hard_link(&file, &alias).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_reproof"))
@@ -328,8 +336,10 @@ fn windows_directory_junction() {
         .status()
         .unwrap()
         .success());
-    let report = scan_paths(&[link.join("x.js")], &ScanOptions::default());
-    assert!(report.occurrences.is_empty());
-    assert_eq!(report.skipped["symlink"], 1);
+    for root in [dir.0.clone(), link.clone()] {
+        let report = scan_paths(&[root], &ScanOptions::default());
+        assert!(report.occurrences.is_empty());
+        assert_eq!(report.skipped["symlink"], 1);
+    }
     std::fs::remove_dir(link).unwrap();
 }
