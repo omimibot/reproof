@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Format, Clippy, Docs, Package, and Zero-Deps Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Verify zero crate dependencies
+        run: |
+          python3 - <<'PY'
+          import tomllib
+          with open("Cargo.toml", "rb") as f:
+              data = tomllib.load(f)
+          assert not data.get("dependencies"), f"Unexpected dependencies: {data.get('dependencies')}"
+          assert not data.get("dev-dependencies"), f"Unexpected dev-dependencies: {data.get('dev-dependencies')}"
+          assert not data.get("build-dependencies"), f"Unexpected build-dependencies: {data.get('build-dependencies')}"
+          print("Zero dependencies verified.")
+          PY
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Build rustdoc without warnings
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --no-deps
+      - name: Run doc-tests
+        run: cargo test --doc
+      - name: Verify crates.io package tarball
+        run: cargo package --list && cargo package
+
+  test:
+    name: Test (${{ matrix.os }} / ${{ matrix.rust }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            rust: stable
+          - os: ubuntu-latest
+            rust: "1.75.0"
+          - os: windows-latest
+            rust: stable
+          - os: macos-latest
+            rust: stable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.rust }}
+      - name: Run tests
+        run: cargo test --all-targets
+
+  release-smoke:
+    name: Release Build and CLI Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release binary
+        run: cargo build --release
+      - name: Smoke test CLI (check, scan, SARIF)
+        run: |
+          ./target/release/reproof --version
+          ./target/release/reproof --help
+          ./target/release/reproof check --help
+          ./target/release/reproof scan --help
+          set +e
+          ./target/release/reproof check '(a+)+$' --format json > exp.json
+          ec1=$?
+          ./target/release/reproof check '^[a-z]+[A-Za-z0-9]*$' --format sarif > poly.sarif
+          ec2=$?
+          ./target/release/reproof check '^[a-z][A-Za-z0-9]*$' --format text > safe.txt
+          ec3=$?
+          set -e
+          test "$ec1" -eq 1
+          test "$ec2" -eq 1
+          test "$ec3" -eq 0
+          python3 - <<'PY'
+          import json
+          exp = json.load(open("exp.json", encoding="utf-8"))
+          assert exp["findings"][0]["rule_id"] == "REDO-001"
+          assert exp["findings"][0]["verified"] is True
+          sarif = json.load(open("poly.sarif", encoding="utf-8"))
+          assert sarif["version"] == "2.1.0"
+          assert sarif["runs"][0]["results"][0]["ruleId"] == "REDO-002"
+          print("CLI smoke tests passed.")
+          PY

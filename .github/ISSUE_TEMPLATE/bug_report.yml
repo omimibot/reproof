@@ -1,0 +1,27 @@
+name: Bug Report
+description: Report a bug, false positive, false negative, or panic in reproof
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Concise summary of the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal Reproduction
+      description: Exact regex pattern / source snippet and CLI invocation.
+      placeholder: |
+        reproof check '^[a-z]+[A-Za-z0-9]*$' --format json
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: reproof version & OS
+      placeholder: "reproof 0.1.0, Linux x86_64"
+    validations:
+      required: true

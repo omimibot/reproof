@@ -1,0 +1,18 @@
+name: Feature Request
+description: Suggest a new language adapter, output enhancement, or analyzer capability
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Use Case
+      description: What problem are you trying to solve with reproof?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Design
+      description: Describe the proposed CLI flag, library API, or language support. Note that reproof keeps zero external crate dependencies.
+    validations:
+      required: true
