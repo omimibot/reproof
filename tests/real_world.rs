@@ -59,6 +59,9 @@ fn exponential_families() {
         "^(a*)*$",
         "^(a+)*$",
         "^(a|a?)+$",
+        "^(a{,3})+$",
+        "^(?:a{,3})+$",
+        "(?x) ^ ( a # inner\n + ) + $",
     ] {
         verify(p, Exponential, not_a);
     }
@@ -247,20 +250,20 @@ fn cli_help_options_and_exit_status() {
         }
     }
     let options = [
-        "--flags=ims",
+        "--flags=imsx",
         "--mode=full",
         "--format=json",
         "--max-steps=1000000",
         "--fail-on=critical",
         "--min-complexity=exp",
     ];
-    let mut inline = vec!["check", "(a+)+", "--strict"];
+    let mut inline = vec!["check", "( a + ) # repeat\n +", "--strict"];
     inline.extend(options);
     let mut separate = inline[..3].to_vec();
     separate.extend(options.iter().flat_map(|s| s.split('=')));
     let result = cli(&inline, 1);
     assert_eq!(result, cli(&separate, 1));
-    assert!(result.contains(r#""flags":"ims""#) && result.contains(r#""mode":"full""#));
+    assert!(result.contains(r#""flags":"imsx""#) && result.contains(r#""mode":"full""#));
     cli(&["check", "a+$", "--mode=start"], 0);
     cli(&["check", "a+$", "--fail-on=high"], 0);
     cli(&["check", "a+$", "--min-complexity=exp"], 0);
@@ -326,4 +329,189 @@ fn deterministic_escaped_reports() {
         assert!(result.contains(marker) && result.contains(escape) && !result.contains('\x1b'));
         assert!(result.contains("REDO-001"));
     }
+}
+
+#[test]
+fn werkzeug_accept_quality() {
+    let dir = Tree::new();
+    dir.put(
+        "accept.py",
+        r#"q = re.compile(r"0(\.[0-9]{,3})?|1(\.0{,3})?")"#,
+    );
+    let report = dir.scan();
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(report.occurrences.len(), 1);
+    let o = &report.occurrences[0];
+    assert_eq!(o.decoded_pattern, r"0(\.[0-9]{,3})?|1(\.0{,3})?");
+    assert!(
+        o.analysis.diagnostics.is_empty()
+            && o.analysis.candidates.is_empty()
+            && !o.analysis.has_findings()
+    );
+}
+
+#[test]
+fn verbose_adapters() {
+    let dir = Tree::new();
+    dir.put(
+        "a.py",
+        r#"re.compile(r"""^ ( a # inner
+        + ) + $""", re.VERBOSE)
+re.compile(rb"^ ( a + ) + $", flags=re.X | re.I)"#,
+    );
+    dir.put(
+        "b.java",
+        r#"Pattern.compile("^ ( a # inner\n" +
+        " + ) + $", Pattern.COMMENTS);"#,
+    );
+    dir.put(
+        "c.rb",
+        r#"p = /^ ( a # inner
+        + ) + $/x
+p = Regexp.new("^ ( a + ) + $", Regexp::EXTENDED)"#,
+    );
+    let report = dir.scan();
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    assert_eq!(report.occurrences.len(), 5);
+    for o in report.occurrences {
+        assert!(o.flags.verbose && o.analysis.has_findings(), "{o:?}");
+        assert_eq!(o.analysis.findings[0].complexity, Complexity::Exponential);
+    }
+    assert!(cli(&["check", "--help"], 0).contains("--flags imsx"));
+    cli(&["check", "--flags", "xx", "a"], 2);
+}
+
+#[test]
+fn python_bytes_and_prefixes() {
+    let dir = Tree::new();
+    let mut source = String::new();
+    for prefix in [
+        "b", "B", "rb", "rB", "Rb", "RB", "br", "bR", "Br", "BR", "r", "R", "u", "U",
+    ] {
+        source.push_str(&format!("re.compile({prefix}'^(a+)+$')\n"));
+    }
+    source.push_str(
+        r#"
+re.compile(b'\x00\101\177' rb'\d' + br'\w')
+re.compile(b'\u1234\U00000041\N{SPACE}')
+re.compile((r"a+" r"b+$"))
+re.compile(pattern=(("a") + ("b" u"c")))
+re.compile(b'\x80')
+re.compile(b'a' b'\377')
+re.compile(rb'é')
+re.compile(b'é')
+re.compile(r'a' b'b')
+re.compile(br'a' + 'b')
+re.compile(rb 'x')
+re.compile('a'('b'))
+"#,
+    );
+    dir.put("a.py", &source);
+    let report = dir.scan();
+    let o = report.occurrences;
+    assert_eq!(o.len(), 18);
+    assert!(o[..14].iter().all(|o| o.analysis.has_findings()));
+    assert_eq!(o[14].decoded_pattern, "\0A\x7f\\d\\w");
+    assert_eq!(o[15].decoded_pattern, r"\u1234\U00000041\N{SPACE}");
+    assert_eq!(o[15].position(1).1, o[15].column + 1);
+    assert_eq!(o[16].decoded_pattern, "a+b+$");
+    assert_eq!(o[17].decoded_pattern, "abc");
+    assert_eq!(report.diagnostics.len(), 8);
+    assert!(report.diagnostics[..4]
+        .iter()
+        .all(|d| d.message == "unsupported non-ASCII byte in bytes pattern"));
+    assert!(report.diagnostics[4..]
+        .iter()
+        .all(|d| d.message == "computed or unsupported pattern argument"));
+}
+
+#[test]
+fn concatenated_positions() {
+    for (file, call, join) in [
+        ("a.py", "re.compile", ""),
+        ("b.java", "Pattern.compile", " +"),
+        ("c.js", "new RegExp", " +"),
+        ("d.ts", "RegExp", " +"),
+    ] {
+        let dir = Tree::new();
+        let src = format!("{call}(\n  \"π\"{join}\r\n    \"\\\\d\" +\n \"+$\")");
+        dir.put(file, &src);
+        let report = dir.scan();
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert_eq!(report.occurrences.len(), 1);
+        let o = &report.occurrences[0];
+        assert_eq!(o.decoded_pattern, r"π\d+$");
+        assert_eq!(
+            o.raw_pattern,
+            format!("π\"{join}\r\n    \"\\\\d\" +\n \"+$")
+        );
+        assert_eq!(o.source_map.len(), o.decoded_pattern.len());
+        for (i, (pos, raw)) in [
+            ((2, 4), "π"),
+            ((2, 4), "π"),
+            ((3, 6), r"\\"),
+            ((3, 8), "d"),
+            ((4, 3), "+"),
+            ((4, 4), "$"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(o.position(i), pos);
+            let span = o.source_map[i];
+            assert_eq!(&src[span.start..span.end], raw);
+        }
+        assert_eq!(o.position(o.decoded_pattern.len()), (4, 5));
+    }
+}
+
+#[test]
+fn reject_dynamic_parts_and_js_verbose() {
+    for (file, call) in [
+        ("a.js", "RegExp"),
+        ("b.ts", "RegExp"),
+        ("c.java", "Pattern.compile"),
+    ] {
+        let dir = Tree::new();
+        let mut src = format!(r#"{call}("a" + x); {call}("a" + f()); {call}("a" "b");"#);
+        if file != "c.java" {
+            src.push_str(r#"RegExp("a" + `b`); RegExp("a", "x"); const p = /a/x;"#);
+        }
+        dir.put(file, src);
+        let report = dir.scan();
+        assert!(report.occurrences.is_empty());
+        assert_eq!(
+            report
+                .diagnostics
+                .iter()
+                .filter(|d| d.message == "computed or unsupported pattern argument")
+                .count(),
+            if file == "c.java" { 3 } else { 4 }
+        );
+        if file != "c.java" {
+            assert_eq!(
+                report
+                    .diagnostics
+                    .iter()
+                    .filter(|d| d.message.contains("flags"))
+                    .count(),
+                2
+            );
+        }
+    }
+}
+
+#[test]
+fn concatenation_boundaries() {
+    let dir = Tree::new();
+    let large = "a".repeat(LIMITS.pattern_bytes / 2 + 1);
+    dir.put("a.py", format!("re.compile('' # join\n rb'wrong type')\nre.compile('' # join\n r'a' '')\nre.compile('{large}' + '{large}')"));
+    let report = dir.scan();
+    assert_eq!(report.occurrences.len(), 1);
+    let o = &report.occurrences[0];
+    assert_eq!(o.decoded_pattern, "a");
+    assert_eq!(o.position(0), (4, 4));
+    assert_eq!(o.position(1), (4, 8));
+    assert_eq!(report.diagnostics.len(), 2);
+    assert!(report.diagnostics[1].message.contains("pattern byte limit"));
 }

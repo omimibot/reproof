@@ -7,6 +7,13 @@
 //! uses only the Rust standard library, has zero external dependencies, and
 //! supports Rust 1.75 and later.
 //!
+//! Repeats accept an omitted lower bound, so `{,3}` means `{0,3}`. Verbose
+//! mode (`(?x)` or [`Flags::verbose`]) ignores unescaped ASCII whitespace
+//! and `#` comments outside character classes. The scanner recognizes
+//! Python `re.VERBOSE`, ASCII bytes literals, and adjacent string literals.
+//! It also joins literal strings separated by `+` in Python, Java, JavaScript,
+//! and TypeScript, preserving source locations across the joins.
+//!
 //! # Check a pattern
 //!
 //! ```
@@ -601,7 +608,7 @@ mod coverage {
             r"(?&name)",
             r"(?(1)a|b)",
             r"(?u)",
-            r"(?x:a)",
+            r"(?q:a)",
             r"[a&&b]",
             r"[a--b]",
             r"[a~~b]",

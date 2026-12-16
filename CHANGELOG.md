@@ -5,6 +5,17 @@ All notable changes to `reproof` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-16
+
+### Added
+- Repetition bounds with an omitted minimum, such as `{,3}` for `{0,3}`.
+- Verbose regex mode through `--flags x`, inline and scoped `(?x)` flags, Python `re.VERBOSE` and `re.X`, Java `Pattern.COMMENTS`, and Ruby `/x` and `Regexp::EXTENDED`.
+- Python ASCII bytes patterns with `b`, `rb`, and `br` prefixes. The scanner reports non-ASCII bytes and mixed text and bytes arguments.
+- Python adjacent literals and literal string concatenation with `+` in Python, Java, JavaScript, and TypeScript. Source maps retain the original locations of all parts.
+
+### Changed
+- The public `Flags` struct now includes `verbose`, which defaults to `false`. Update exhaustive struct literals to include the field.
+
 ## [0.1.0] - 2026-12-14
 
 ### Added

@@ -18,6 +18,8 @@ pub struct Flags {
     pub multi_line: bool,
     /// Allow dot to match LF (s).
     pub dot_all: bool,
+    /// Ignore unescaped whitespace and # comments outside character classes (x).
+    pub verbose: bool,
 }
 
 #[derive(Clone, Copy, Debug)]

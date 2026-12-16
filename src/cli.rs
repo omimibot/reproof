@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const CHECK: &str = "reproof check <PATTERN> [--flags ims] [--mode search|start|full]";
+const CHECK: &str = "reproof check <PATTERN> [--flags imsx] [--mode search|start|full]";
 const SCAN: &str = "reproof scan <PATHS...> [--lang auto|py|js|ts|java|rb]";
 const COMMON: &str = "Options: [--format text|json|sarif] [--max-steps N] [--strict]
   [--fail-on low|medium|high|critical] [--min-complexity poly|exp] [--output FILE]
@@ -135,6 +135,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8, String> {
                         'i' if !f.ignore_case => f.ignore_case = true,
                         'm' if !f.multi_line => f.multi_line = true,
                         's' if !f.dot_all => f.dot_all = true,
+                        'x' if !f.verbose => f.verbose = true,
                         _ => return Err(invalid()),
                     }
                 }

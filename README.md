@@ -108,7 +108,7 @@ fn main() {
 ## CLI Usage
 
 ```text
-reproof check <PATTERN> [--flags ims] [--mode search|start|full]
+reproof check <PATTERN> [--flags imsx] [--mode search|start|full]
               [--format text|json|sarif] [--max-steps N] [--strict]
               [--fail-on low|medium|high|critical] [--min-complexity poly|exp]
               [--output FILE]
@@ -144,10 +144,14 @@ reproof scan <PATHS...> [--lang auto|py|js|ts|java|rb]
 
 | Language | Extensions | Extracted Constructs |
 |---|---|---|
-| **Python** | `.py` | `re.compile`, `regex.compile`, `re.match`/`search`/`fullmatch`/`sub`/`subn`/`split`/`findall`/`finditer` with raw/normal/triple strings & `re.I`/`M`/`S`/`A` flags |
+| **Python** | `.py` | `re.compile`, `regex.compile`, `re.match`/`search`/`fullmatch`/`sub`/`subn`/`split`/`findall`/`finditer` with raw, normal, triple-quoted and ASCII bytes literals and `re.I`/`M`/`S`/`A`/`X` flags |
 | **JavaScript / TypeScript** | `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.tsx` | Context-aware `/pattern/flags` regex literals (distinguished from `/` division) and `new RegExp("...", "flags")` |
 | **Java** | `.java` | `Pattern.compile`, `.matches`, `.replaceAll`, `.split` with Java string unescaping & `Pattern` flag constants |
 | **Ruby** | `.rb` | Context-aware `/pattern/flags` literals and `Regexp.new("...")` |
+
+The scanner joins adjacent Python literals and strings joined by `+` in Python, Java, JavaScript and TypeScript. Python bytes and text literals cannot be mixed.
+
+Use `{,n}` for zero to *n* repetitions. Verbose mode (`--flags x` or `(?x)`) ignores unescaped ASCII whitespace and `#` comments outside character classes. The scanner recognizes Python `re.VERBOSE` or `re.X`, Java `Pattern.COMMENTS`, and Ruby `/x` or `Regexp::EXTENDED`.
 
 Directory scanning skips symlinks and Windows junctions, ignores `.git`, `target`, `node_modules`, `.venv`, `dist`, and `build`, skips minified bundles and binary files, and reports exact 1-based Unicode scalar line/column coordinates.
 

@@ -99,26 +99,43 @@ impl Parser<'_> {
         });
         self.node(start, Kind::Consume(id))
     }
+    // Only skip between regex tokens. Headers, classes and escapes read verbatim.
+    fn skip_verbose(&mut self) {
+        if !self.flags.verbose {
+            return;
+        }
+        loop {
+            match self.peek() {
+                Some(' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c') => self.pos += 1,
+                Some('#') => self.pos += self.rest().find('\n').unwrap_or(self.rest().len()),
+                _ => break,
+            }
+        }
+    }
+    fn composite(&mut self, children: Vec<Id>, kind: fn(Vec<Id>) -> Kind) -> Id {
+        let start = self.ast.nodes[children[0]].span.start;
+        let end = self.ast.nodes[*children.last().unwrap()].span.end;
+        let id = self.node(start, kind(children));
+        self.ast.nodes[id].span.end = end;
+        id
+    }
     fn expr(&mut self) -> Result<Id> {
         struct Group {
             open: usize,
-            start: usize,
-            from: usize,
             flags: Flags,
             branches: Vec<Id>,
             seq: Vec<Id>,
         }
-        let group = |open, start, flags| Group {
+        let group = |open, flags| Group {
             open,
-            start,
-            from: start,
             flags,
             branches: vec![],
             seq: vec![],
         };
         let mut parents = Vec::new();
-        let mut current = group(0, 0, self.flags);
+        let mut current = group(0, self.flags);
         loop {
+            self.skip_verbose();
             let at = self.pos;
             if self.eat('(') {
                 let saved = self.flags;
@@ -127,7 +144,7 @@ impl Parser<'_> {
                         return Err(Diagnostic::limit("group nesting", LIMITS.nesting));
                     }
                     parents.push(current);
-                    current = group(at, self.pos, saved);
+                    current = group(at, saved);
                 }
                 continue;
             }
@@ -138,18 +155,17 @@ impl Parser<'_> {
             }
             let seq = std::mem::take(&mut current.seq);
             current.branches.push(match seq.len() {
-                0 => self.node(current.from, Kind::Empty),
+                0 => self.node(at, Kind::Empty),
                 1 => seq[0],
-                _ => self.node(current.from, Kind::Concat(seq)),
+                _ => self.composite(seq, Kind::Concat),
             });
             if self.eat('|') {
-                current.from = self.pos;
                 continue;
             }
             let inner = if current.branches.len() == 1 {
                 current.branches[0]
             } else {
-                self.node(current.start, Kind::Alt(current.branches))
+                self.composite(current.branches, Kind::Alt)
             };
             let Some(parent) = parents.pop() else {
                 return Ok(inner);
@@ -180,6 +196,7 @@ impl Parser<'_> {
         Ok(n)
     }
     fn quantify(&mut self, start: usize, id: Id) -> Result<Id> {
+        self.skip_verbose();
         let at = self.pos;
         let (min, max) = match self.peek() {
             Some('*') => {
@@ -196,15 +213,18 @@ impl Parser<'_> {
             }
             Some('{') => {
                 self.next();
-                let m = self.number()?;
-                let n = if self.eat(',') {
-                    if self.peek() == Some('}') {
+                let (m, n) = if self.eat(',') {
+                    (0, Some(self.number()?))
+                } else {
+                    let m = self.number()?;
+                    let n = if !self.eat(',') {
+                        Some(m)
+                    } else if self.peek() == Some('}') {
                         None
                     } else {
                         Some(self.number()?)
-                    }
-                } else {
-                    Some(m)
+                    };
+                    (m, n)
                 };
                 if !self.eat('}') || n.is_some_and(|x| x < m) {
                     return Err(self.error(at, "invalid repeat bounds"));
@@ -329,6 +349,7 @@ impl Parser<'_> {
                             Some('i') => self.flags.ignore_case = enable,
                             Some('m') => self.flags.multi_line = enable,
                             Some('s') => self.flags.dot_all = enable,
+                            Some('x') => self.flags.verbose = enable,
                             Some(')') if count > 0 => return Ok(false),
                             Some(':') if count > 0 => break,
                             None | Some(':' | ')' | '-') => {
@@ -388,6 +409,7 @@ impl Parser<'_> {
                 self.hex(at, if braces { 6 } else { 4 }, braces)?
             }
             '1'..='9' | 'k' | 'g' => return Err(self.unsupported(at, "backreference")),
+            ' ' if self.flags.verbose => ' ',
             c if c.is_ascii_punctuation() => c,
             _ => return Err(self.error(at, "unknown escape")),
         }))
@@ -486,7 +508,11 @@ mod tests {
             "a{3,1}",
             "a{2",
             "a{4294967296}",
-            "a{,2}",
+            "a{}",
+            "a{,}",
+            "a{,3",
+            "a{,4294967296}",
+            "(?x)( ?x)",
             "a???",
             "[[:nope:]]",
             "(?-)",
@@ -495,6 +521,47 @@ mod tests {
         }
         let d = error("é\\q");
         assert_eq!(d.span, Some(Span { start: 2, end: 4 }));
+    }
+    #[test]
+    fn verbose_spans_and_bounds() {
+        let pattern = "(?x) # π\n  a # comment\n {,3}? b | c # trailing";
+        let ast = parse(pattern, Flags::default(), &mut Budget::default()).unwrap();
+        let spans: Vec<_> = ast
+            .nodes
+            .iter()
+            .map(|n| &pattern[n.span.start..n.span.end])
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                "a",
+                "a # comment\n {,3}?",
+                "b",
+                "a # comment\n {,3}? b",
+                "c",
+                "a # comment\n {,3}? b | c"
+            ]
+        );
+        assert!(matches!(
+            ast.nodes[1].kind,
+            Kind::Repeat(
+                _,
+                RepeatBounds {
+                    min: 0,
+                    max: Some(3),
+                    greedy: false
+                }
+            )
+        ));
+        let invalid = "(?x) # π\n  *";
+        assert_eq!(
+            error(invalid).span.unwrap().start,
+            invalid.find('*').unwrap()
+        );
+        let d = error("a{,3}+");
+        assert_eq!(d.kind, DiagnosticKind::UnsupportedFeature);
+        assert_eq!(d.message, "possessive quantifier");
+        assert_eq!(d.span, Some(Span { start: 1, end: 6 }));
     }
     #[test]
     fn limits() {

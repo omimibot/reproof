@@ -74,7 +74,7 @@ pub struct Occurrence {
     pub language: Language,
     /// Recognized call or literal syntax.
     pub api: String,
-    /// Payload as written, without delimiters.
+    /// Source from the first payload start to the last payload end, including joins.
     pub raw_pattern: String,
     /// Pattern after source-language escape decoding.
     pub decoded_pattern: String,
@@ -393,6 +393,13 @@ enum Quoting {
     Raw,
     Normal,
     RubySingle,
+    BytesRaw,
+    BytesNormal,
+}
+impl Quoting {
+    fn bytes(self) -> bool {
+        matches!(self, Self::BytesRaw | Self::BytesNormal)
+    }
 }
 
 impl Source<'_> {
@@ -413,17 +420,29 @@ impl Source<'_> {
     }
     fn record(
         &mut self,
-        t: Token,
+        parts: &[(Token, Quoting)],
         api: &str,
         raw_flags: &str,
         flags: Flags,
         mode: MatchMode,
-        quoting: Quoting,
     ) {
-        let (decoded_pattern, source_map) = match decode(t, self.lang, quoting) {
-            Ok(v) => v,
-            Err(e) => return self.warn(t, e),
-        };
+        let mut decoded_pattern = String::new();
+        let mut source_map = Vec::new();
+        for &(part, quoting) in parts {
+            if let Err(e) = decode(
+                part,
+                self.lang,
+                quoting,
+                &mut decoded_pattern,
+                &mut source_map,
+            ) {
+                return self.warn(part, e);
+            }
+        }
+        // Retain the joins so position() can count lines and columns across parts.
+        let mut t = parts[0].0;
+        let last = parts.last().unwrap().0;
+        t.text = &self.src[t.start..last.start + last.text.len()];
         let (end_line, end_column) = advance(t.line, t.col, t.text, self.lang);
         let storage = 2048
             + self.path.as_os_str().len()
@@ -479,22 +498,39 @@ impl Source<'_> {
 }
 
 // Consume one host escape at a time. Unknown Python escapes retain their backslash.
-fn decode(t: Token, lang: Language, quoting: Quoting) -> Result<(String, Vec<Span>), &'static str> {
-    let mut result = String::new();
-    let mut spans = vec![];
+fn decode(
+    t: Token,
+    lang: Language,
+    quoting: Quoting,
+    result: &mut String,
+    spans: &mut Vec<Span>,
+) -> Result<(), &'static str> {
+    let non_ascii = "unsupported non-ASCII byte in bytes pattern";
+    if quoting.bytes() && !t.text.is_ascii() {
+        return Err(non_ascii);
+    }
     let mut chars = t.text.char_indices().peekable();
     let bad = "unsupported or malformed host string escape";
-    while let Some((i, mut c)) = chars.next() {
+    while let Some((mut i, mut c)) = chars.next() {
         if lang == Python && c == '\r' {
             chars.next_if(|(_, c)| *c == '\n');
             c = '\n';
         }
-        if !matches!(quoting, Quoting::Raw) && c == '\\' {
-            let (_, e) = chars.next().ok_or(bad)?;
+        if !matches!(quoting, Quoting::Raw | Quoting::BytesRaw) && c == '\\' {
+            let (escaped, e) = chars.next().ok_or(bad)?;
+            let mut retain_escape = || {
+                result.push('\\');
+                spans.push(Span {
+                    start: t.start + i,
+                    end: t.start + escaped,
+                });
+                i = escaped;
+                e
+            };
             c = match e {
+                'u' | 'U' | 'N' if quoting.bytes() => retain_escape(),
                 _ if matches!(quoting, Quoting::RubySingle) && !matches!(e, '\\' | '\'') => {
-                    result.push('\\');
-                    e
+                    retain_escape()
                 }
                 'n' => '\n',
                 't' => '\t',
@@ -568,13 +604,13 @@ fn decode(t: Token, lang: Language, quoting: Quoting) -> Result<(String, Vec<Spa
                 '0' if lang.js() && !chars.peek().is_some_and(|(_, c)| c.is_ascii_digit()) => '\0',
                 '\u{2028}' | '\u{2029}' if lang.js() => continue,
                 'N' if lang == Python => return Err(bad),
-                _ if lang == Python => {
-                    result.push('\\');
-                    e
-                }
+                _ if lang == Python => retain_escape(),
                 _ if lang == Java || e.is_ascii_digit() => return Err(bad),
                 _ => e,
             }
+        }
+        if quoting.bytes() && !c.is_ascii() {
+            return Err(non_ascii);
         }
         result.push(c);
         if result.len() > crate::LIMITS.pattern_bytes {
@@ -589,7 +625,7 @@ fn decode(t: Token, lang: Language, quoting: Quoting) -> Result<(String, Vec<Spa
             },
         );
     }
-    Ok((result, spans))
+    Ok(())
 }
 
 fn api(lang: Language, [owner, dot, name]: [&str; 3]) -> Option<String> {
@@ -624,18 +660,7 @@ fn api(lang: Language, [owner, dot, name]: [&str; 3]) -> Option<String> {
         _ => None,
     }
 }
-fn literal<'a>(arg: &[Token<'a>], lang: Language) -> Option<(Token<'a>, Quoting)> {
-    let (s, raw) = match arg {
-        [s] => (*s, false),
-        [prefix, s]
-            if lang == Python
-                && matches!(prefix.text, "r" | "R" | "u" | "U")
-                && prefix.start + 1 == s.start =>
-        {
-            (*s, prefix.text != "u" && prefix.text != "U")
-        }
-        _ => return None,
-    };
+fn literal(s: Token<'_>, lang: Language) -> Option<Token<'_>> {
     let q = s.text.chars().next()?;
     if q != '"' && (q != '\'' || lang == Java) {
         return None;
@@ -648,14 +673,74 @@ fn literal<'a>(arg: &[Token<'a>], lang: Language) -> Option<(Token<'a>, Quoting)
     if s.text.len() < 2 * n || !s.text.ends_with(q) {
         return None;
     }
-    let quoting = if raw {
-        Quoting::Raw
-    } else if lang == Ruby && q == '\'' {
-        Quoting::RubySingle
+    Some(s.payload(n))
+}
+
+fn python_prefix(prefix: Token, s: Token) -> Option<Quoting> {
+    if prefix.start + prefix.text.len() != s.start {
+        return None;
+    }
+    let p = prefix.text;
+    if p.eq_ignore_ascii_case("r") {
+        Some(Quoting::Raw)
+    } else if p.eq_ignore_ascii_case("u") {
+        Some(Quoting::Normal)
+    } else if p.eq_ignore_ascii_case("b") {
+        Some(Quoting::BytesNormal)
+    } else if p.eq_ignore_ascii_case("rb") || p.eq_ignore_ascii_case("br") {
+        Some(Quoting::BytesRaw)
     } else {
-        Quoting::Normal
-    };
-    Some((s.payload(n), quoting))
+        None
+    }
+}
+
+// Only Python permits adjacency, and only between literals (never calls).
+fn literal_parts<'a>(mut arg: &[Token<'a>], lang: Language) -> Option<Vec<(Token<'a>, Quoting)>> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut bytes = None;
+    loop {
+        while lang == Python && arg.first()?.text == "(" {
+            depth += 1;
+            arg = &arg[1..];
+        }
+        loop {
+            let (&token, tail) = arg.split_first()?;
+            arg = tail;
+            let (payload, quoting) = if let Some(payload) = literal(token, lang) {
+                let quoting = if lang == Ruby && token.text.starts_with('\'') {
+                    Quoting::RubySingle
+                } else {
+                    Quoting::Normal
+                };
+                (payload, quoting)
+            } else if lang == Python {
+                let (&s, rest) = arg.split_first()?;
+                arg = rest;
+                (literal(s, lang)?, python_prefix(token, s)?)
+            } else {
+                return None;
+            };
+            if *bytes.get_or_insert(quoting.bytes()) != quoting.bytes() {
+                return None;
+            }
+            parts.push((payload, quoting));
+            if lang != Python || arg.is_empty() || matches!(arg[0].text, ")" | "+") {
+                break;
+            }
+        }
+        while arg.first().is_some_and(|t| t.text == ")") {
+            depth = depth.checked_sub(1)?;
+            arg = &arg[1..];
+        }
+        if arg.is_empty() {
+            return (depth == 0).then_some(parts);
+        }
+        if lang == Ruby || arg[0].text != "+" {
+            return None;
+        }
+        arg = &arg[1..];
+    }
 }
 fn letter_flags(s: &str, lang: Language) -> Option<Flags> {
     let mut f = Flags {
@@ -670,6 +755,7 @@ fn letter_flags(s: &str, lang: Language) -> Option<Flags> {
         seen.push(c);
         match c {
             'i' => f.ignore_case = true,
+            'x' if lang == Ruby => f.verbose = true,
             'm' if lang == Ruby => f.dot_all = true,
             'm' => f.multi_line = true,
             's' if lang.js() => f.dot_all = true,
@@ -693,10 +779,22 @@ fn constant_flags(tokens: &[Token], lang: Language) -> Option<Flags> {
         }
         match rest {
             [zero, tail @ ..] if zero.text == "0" => rest = tail,
+            [owner, sep, name, tail @ ..]
+                if lang == Ruby
+                    && owner.text == "Regexp"
+                    && sep.text == "::"
+                    && name.text == "EXTENDED" =>
+            {
+                f.verbose = true;
+                rest = tail;
+            }
             [owner, dot, name, tail @ ..] if dot.text == "." => {
                 match (lang, owner.text, name.text) {
                     // Shorthand classes and case folding are already ASCII.
                     (Python, "re", "ASCII" | "A") => {}
+                    (Python, "re", "VERBOSE" | "X") | (Java, "Pattern", "COMMENTS") => {
+                        f.verbose = true
+                    }
                     (Python, "re", "IGNORECASE" | "I") | (Java, "Pattern", "CASE_INSENSITIVE") => {
                         f.ignore_case = true
                     }
@@ -743,7 +841,7 @@ impl Source<'_> {
                 first = &named[2..];
             }
         }
-        let Some((t, quoting)) = literal(first, self.lang) else {
+        let Some(parts) = literal_parts(first, self.lang) else {
             return self.warn(call.open, "computed or unsupported pattern argument");
         };
         let slot = match api {
@@ -763,8 +861,10 @@ impl Source<'_> {
         }
         let (raw_flags, flags) = if let Some(arg) = flags_arg {
             let parsed = if self.lang.js() {
-                literal(arg, self.lang).and_then(|(s, _)| {
-                    let (decoded, _) = decode(s, self.lang, Quoting::Normal).ok()?;
+                arg.first().filter(|_| arg.len() == 1).and_then(|&token| {
+                    let s = literal(token, self.lang)?;
+                    let mut decoded = String::new();
+                    decode(s, self.lang, Quoting::Normal, &mut decoded, &mut Vec::new()).ok()?;
                     Some((s.text, letter_flags(&decoded, self.lang)?))
                 })
             } else {
@@ -775,7 +875,10 @@ impl Source<'_> {
             };
             let Some(pair) = parsed else {
                 let spelling = arg.iter().map(|token| token.text).collect::<String>();
-                return self.warn(t, &format!("unsupported or computed flags {spelling}"));
+                return self.warn(
+                    parts[0].0,
+                    &format!("unsupported or computed flags {spelling}"),
+                );
             };
             pair
         } else {
@@ -792,7 +895,7 @@ impl Source<'_> {
             "re.fullmatch" | ".matches" => MatchMode::FullMatch,
             _ => MatchMode::Search,
         };
-        self.record(t, api, raw_flags, flags, mode, quoting);
+        self.record(&parts, api, raw_flags, flags, mode);
     }
 }
 fn starts_keyword(tokens: &[Token], name: &str) -> bool {
@@ -1023,12 +1126,11 @@ fn extract(
             } else if let Some(f) = letter_flags(flags, lang) {
                 t.text = &s[..n];
                 source.record(
-                    t.payload(1),
+                    &[(t.payload(1), Quoting::Raw)],
                     "literal",
                     flags,
                     f,
                     MatchMode::Search,
-                    Quoting::Raw,
                 )
             } else {
                 source.warn(t, &format!("unsupported regex flags {flags}"))
@@ -1036,7 +1138,8 @@ fn extract(
             n + count
         } else if identifier(c) {
             s.find(|c: char| !identifier(c)).unwrap_or(s.len())
-        } else if s.starts_with("++")
+        } else if (lang == Ruby && s.starts_with("::"))
+            || s.starts_with("++")
             || s.starts_with("--")
             || s.starts_with("=>")
             || s.starts_with("=~")
@@ -1119,7 +1222,7 @@ fn extract(
                     ),
                 group_owner: if word == "("
                     && call.is_none()
-                    && matches!(history[2], "," | "=" | "|" | "(")
+                    && matches!(history[2], "," | "=" | "|" | "(" | "+")
                 {
                     owner
                 } else {

@@ -55,10 +55,15 @@ fn array(items: impl Iterator<Item = String>) -> String {
     format!("[{}]", items.collect::<Vec<_>>().join(","))
 }
 fn flags(f: Flags) -> String {
-    [(f.ignore_case, "i"), (f.multi_line, "m"), (f.dot_all, "s")]
-        .into_iter()
-        .filter_map(|(b, s)| b.then_some(s))
-        .collect()
+    [
+        (f.ignore_case, "i"),
+        (f.multi_line, "m"),
+        (f.dot_all, "s"),
+        (f.verbose, "x"),
+    ]
+    .into_iter()
+    .filter_map(|(b, s)| b.then_some(s))
+    .collect()
 }
 fn mode(m: MatchMode) -> &'static str {
     match m {
