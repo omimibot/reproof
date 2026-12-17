@@ -1,6 +1,7 @@
 use crate::format::Report;
 use reproof::{
-    check_pattern, scan_paths, CheckOptions, Complexity, Language, MatchMode, ScanOptions, Severity,
+    check_pattern, scan_paths, CheckOptions, Complexity, Language, MatchMode, OutputFormat,
+    ScanOptions, Severity,
 };
 use std::{
     ffi::OsString,
@@ -11,7 +12,7 @@ use std::{
 
 const CHECK: &str = "reproof check <PATTERN> [--flags imsx] [--mode search|start|full]";
 const SCAN: &str = "reproof scan <PATHS...> [--lang auto|py|js|ts|java|rb|php|cs] [--no-ignore]";
-const COMMON: &str = "Options: [--format text|json|sarif] [--max-steps N] [--strict]
+const COMMON: &str = "Options: [--format text|json|sarif|html] [--max-steps N] [--strict]
   [--fail-on low|medium|high|critical] [--min-complexity poly|exp] [--output FILE]
 Use --key=value or --key value. Use -- before operands that begin with a dash. Step range is 1..=10000000.";
 
@@ -44,12 +45,13 @@ fn output_path(arg: &std::ffi::OsStr) -> OsString {
         .into()
 }
 
+#[derive(Default)]
 pub struct Options {
     pub check: CheckOptions,
     pub flags: String,
     pub exp: bool,
     language: Option<Language>,
-    format: String,
+    format: OutputFormat,
     output: Option<PathBuf>,
     threshold: u8,
 }
@@ -73,15 +75,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8, String> {
         }
         _ => return Err(help(None)),
     };
-    let mut opt = Options {
-        check: CheckOptions::default(),
-        language: None,
-        flags: String::new(),
-        format: "text".into(),
-        output: None,
-        threshold: 0,
-        exp: false,
-    };
+    let mut opt = Options::default();
     let mut respect_ignores = true;
     let mut operands = vec![];
     let mut used = std::collections::HashSet::new();
@@ -167,7 +161,15 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8, String> {
                     _ => return Err(invalid()),
                 }
             }
-            "--format" if matches!(v, "text" | "json" | "sarif") => opt.format = v.into(),
+            "--format" => {
+                opt.format = match v {
+                    "text" => OutputFormat::Text,
+                    "json" => OutputFormat::Json,
+                    "sarif" => OutputFormat::Sarif,
+                    "html" => OutputFormat::Html,
+                    _ => return Err(invalid()),
+                }
+            }
             "--fail-on" => {
                 opt.threshold = match v {
                     "low" => 0,
@@ -244,11 +246,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8, String> {
     } else {
         0
     };
-    let body = match opt.format.as_str() {
-        "json" => report.json(),
-        "sarif" => report.sarif(),
-        _ => report.text(),
-    };
+    let body = report.render(opt.format);
     write_report(opt.output.as_deref(), existing.as_ref(), &body)?;
     Ok(code)
 }
@@ -381,4 +379,26 @@ mod tests {
         assert_eq!(fs::read_to_string(&other).unwrap(), "untouched");
         fs::remove_dir_all(base).unwrap();
     }
+}
+
+#[test]
+fn html_escapes_scan_diagnostics_and_paths() {
+    let opt = Options::default();
+    let attack = "</script><script>&\"'";
+    let mut scan = reproof::ScanReport::default();
+    scan.diagnostics.push(reproof::ScanDiagnostic {
+        file: attack.into(),
+        line: 2,
+        column: 3,
+        message: attack.into(),
+        fatal: true,
+    });
+    let html = Report::scan(&scan, &opt).render(OutputFormat::Html);
+    assert_eq!(
+        html.matches("&lt;/script&gt;&lt;script&gt;&amp;&quot;&#39;")
+            .count(),
+        2
+    );
+    assert!(!html.contains(attack));
+    assert!(html.contains(":2:3<br>"));
 }

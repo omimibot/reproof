@@ -174,3 +174,90 @@ new Regex("(a+)+$"); // reproof:ignore[REDO-001
         [2, 5]
     );
 }
+
+fn assert_html(html: &str) {
+    assert!(html.starts_with("<!DOCTYPE html>\n<html lang=\"en\">"));
+    assert!(html.trim_end().ends_with("</script></body></html>"));
+    for tag in ["head", "body", "main", "header", "script", "title"] {
+        assert_eq!(html.matches(&format!("<{tag}>")).count(), 1);
+        assert_eq!(html.matches(&format!("</{tag}>")).count(), 1);
+    }
+    assert!(!html.contains("src=") && !html.contains("href="));
+    assert!(html.contains("prefers-color-scheme: dark"));
+    assert!(html.contains("id=\"theme\""));
+    for role in [
+        "surface",
+        "surface-container-lowest",
+        "surface-container-low",
+        "surface-container",
+        "surface-container-high",
+        "primary",
+        "on-primary",
+        "primary-container",
+        "error",
+        "error-container",
+        "outline-variant",
+    ] {
+        assert_eq!(
+            html.matches(&format!("--md-sys-color-{role}:")).count(),
+            2,
+            "{role}"
+        );
+    }
+    assert!(html.contains("border-radius: 16px"));
+}
+
+#[test]
+fn check_html_escapes_pattern_and_expanded_witness() {
+    let html = cli(&["check", "^<script>&\"'(a+)+$", "--format", "html"], 1);
+    assert_html(&html);
+    let escaped = "&lt;script&gt;&amp;&quot;&#39;";
+    assert!(html.contains(&format!("<code>^{escaped}(a+)+$</code>")));
+    assert!(html.contains(&format!("<pre>{escaped}aaa_</pre>")));
+    assert!(html.contains("Proof summary"));
+    assert!(html.contains("k=2 · 100 steps · Reject"));
+    assert!(html.contains("class=\"badge\">critical"));
+    for filter in ["all", "exponential", "polynomial", "verified"] {
+        assert!(html.contains(&format!("data-filter=\"{filter}\"")));
+    }
+    assert!(html.contains(r#"<details data-complexity="exponential" data-verified="true">"#));
+}
+
+#[test]
+fn scan_html_file_has_locations_and_complexity() {
+    let tree = Tree::new();
+    let file = tree.put("a&b.py", "re.compile(r'^a+a+$')\nre.compile(r'^(a+)+$')");
+    let dest = tree.0.join("report.html");
+    assert!(cli(
+        &[
+            "scan",
+            file.to_str().unwrap(),
+            "--format=html",
+            "--output",
+            dest.to_str().unwrap()
+        ],
+        1
+    )
+    .is_empty());
+    let html = std::fs::read_to_string(dest).unwrap();
+    assert_html(&html);
+    assert!(html.contains("a&amp;b.py:1:14"));
+    assert!(html.contains("a&amp;b.py:2:14"));
+    assert!(html.contains(r#"<details data-complexity="polynomial" data-verified="true">"#));
+    assert!(html.contains("O(n<sup>2</sup>)"));
+    assert_eq!(html.matches("</details>").count(), 2);
+    assert!(html.contains("<dt>Verified</dt><dd>2</dd>"));
+}
+
+#[test]
+fn candidate_and_diagnostic_html_preserve_exit_status() {
+    let html = cli(&["check", "(a+)+$", "--max-steps=1", "--format=html"], 0);
+    assert_html(&html);
+    assert!(html.contains(r#"data-verified="false""#));
+    assert!(html.contains("Exhausted"));
+    assert!(html.contains("<h2>Diagnostics</h2>"));
+    let error = cli(&["check", "(", "--format=html"], 2);
+    assert_html(&error);
+    assert!(error.contains("ParseError"));
+    assert!(!error.contains("<details"));
+}

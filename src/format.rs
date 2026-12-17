@@ -1,7 +1,9 @@
+mod html;
+
 use crate::cli::Options;
 use reproof::{
     CheckReport, Complexity, DiagnosticKind, Finding, Flags, MatchMode, Occurrence, Outcome,
-    ScanReport, Severity, LIMITS, MODEL,
+    OutputFormat, ScanReport, Severity, LIMITS, MODEL,
 };
 use std::{fmt::Write, path::Path};
 
@@ -281,6 +283,15 @@ pub struct Report<'a> {
     notes: Vec<Note<'a>>,
 }
 impl<'a> Report<'a> {
+    pub fn render(&self, format: OutputFormat) -> String {
+        match format {
+            OutputFormat::Text => self.text(),
+            OutputFormat::Json => self.json(),
+            OutputFormat::Sarif => self.sarif(),
+            OutputFormat::Html => self.html(),
+        }
+    }
+
     pub fn direct(decoded: &'a str, analysis: &'a CheckReport, opt: &'a Options) -> Self {
         Self::build(
             opt,

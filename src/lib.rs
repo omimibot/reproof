@@ -68,6 +68,20 @@
 //! for missed coverage, unsupported features and [`LIMITS`]. An empty findings
 //! list does not guarantee safety.
 
+/// Report formats accepted by the `check` and `scan` commands.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum OutputFormat {
+    /// Human-readable terminal output.
+    #[default]
+    Text,
+    /// Structured JSON report.
+    Json,
+    /// SARIF 2.1.0 report.
+    Sarif,
+    /// Self-contained, interactive HTML report.
+    Html,
+}
+
 mod analyzer;
 mod ast;
 mod charset;

@@ -109,15 +109,29 @@ fn main() {
 
 ```text
 reproof check <PATTERN> [--flags imsx] [--mode search|start|full]
-              [--format text|json|sarif] [--max-steps N] [--strict]
+              [--format text|json|sarif|html] [--max-steps N] [--strict]
               [--fail-on low|medium|high|critical] [--min-complexity poly|exp]
               [--output FILE]
 
 reproof scan <PATHS...> [--lang auto|py|js|ts|java|rb|php|cs] [--no-ignore]
-             [--format text|json|sarif] [--max-steps N] [--strict]
+             [--format text|json|sarif|html] [--max-steps N] [--strict]
              [--fail-on low|medium|high|critical] [--min-complexity poly|exp]
              [--output FILE]
 ```
+
+### Offline HTML reports
+
+```sh
+reproof check '^(a+)+$' --format html --output pattern.html
+reproof scan src --format html --output report.html
+```
+
+Open the saved file in a browser. The report embeds its styles and scripts, follows
+the system color scheme, and includes a light/dark toggle. Filter by complexity
+or select **Verified** to hide unconfirmed candidates. Expand a result to inspect
+the proof, attack input, and VM step counts. Diagnostics remain visible under
+every filter. Without `--output`, HTML goes to standard output. The usual exit
+codes apply even when the report is saved successfully.
 
 ### Inline suppressions
 
@@ -137,7 +151,7 @@ var code = new Regex(@"^(a+)+$"); // reproof:ignore
 preg_match('/^a+a+$/', $value);
 ```
 
-A bare directive suppresses all rules. A bracketed list suppresses only the listed rules. Trailing comments apply only to their own line. Suppressed findings are excluded from text, JSON, SARIF and exit status. The text summary counts them, and scan diagnostics remain visible.
+A bare directive suppresses all rules. A bracketed list suppresses only the listed rules. Trailing comments apply only to their own line. Suppressed findings are excluded from text, JSON, SARIF, HTML and exit status. The text summary counts them, and scan diagnostics remain visible.
 
 Run `reproof scan . --no-ignore` to audit all patterns. Library callers can set `ScanOptions::respect_ignores` to `false`. The separate `--strict` flag hides unverified candidates.
 
