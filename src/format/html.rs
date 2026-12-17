@@ -21,7 +21,7 @@ fn escape(value: &str) -> String {
 
 impl Report<'_> {
     pub(super) fn html(&self) -> String {
-        let mut out = String::from(include_str!("header.html"));
+        let mut out = include_str!("header.html").replace('\r', "");
         write!(
             out,
             "<p>{MODEL} · Mode {} · Step limit {}",
@@ -91,7 +91,7 @@ impl Report<'_> {
         write!(
             out,
             "<footer>{GAP}</footer></main><script>{}</script></body></html>",
-            include_str!("report.js")
+            include_str!("report.js").replace('\r', "")
         )
         .unwrap();
         out
