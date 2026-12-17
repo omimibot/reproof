@@ -5,6 +5,16 @@ All notable changes to `reproof` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-17
+
+### Added
+- Scan PHP `preg_*` calls in `.php` and `.phtml` files and C# `Regex` constructors and static methods in `.cs` files. Use `--lang php` or `--lang cs` to override detection.
+- Suppress findings with `reproof:ignore` or a rule list such as `reproof:ignore[REDO-001]`. Run `reproof scan --no-ignore` to bypass these comments.
+
+### Changed
+- `Language` gains `Php` and `CSharp`. Update exhaustive matches to handle both variants.
+- `ScanOptions::respect_ignores` defaults to `true`. `ScanReport::suppressed` counts verified findings removed from the report. Update exhaustive struct literals to include the new fields.
+
 ## [0.2.0] - 2026-12-16
 
 ### Added

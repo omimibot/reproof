@@ -12,7 +12,9 @@
 //! and `#` comments outside character classes. The scanner recognizes
 //! Python `re.VERBOSE`, ASCII bytes literals, and adjacent string literals.
 //! It also joins literal strings separated by `+` in Python, Java, JavaScript,
-//! and TypeScript, preserving source locations across the joins.
+//! TypeScript and C#, preserving source locations across the joins. PHP
+//! `preg_*` calls use delimited patterns. Scans honor `reproof:ignore` comments
+//! by default. Set [`ScanOptions::respect_ignores`] to false to bypass them.
 //!
 //! # Check a pattern
 //!

@@ -21,6 +21,10 @@ pub enum Language {
     Java,
     /// Ruby regex literals and Regexp constructors.
     Ruby,
+    /// PHP preg functions with delimited PCRE patterns.
+    Php,
+    /// C# Regex constructors and static methods.
+    CSharp,
 }
 use Language::*;
 impl Language {
@@ -31,6 +35,8 @@ impl Language {
             "ts" | "tsx" => TypeScript,
             "java" => Java,
             "rb" => Ruby,
+            "php" | "phtml" => Php,
+            "cs" => CSharp,
             _ => return None,
         })
     }
@@ -47,6 +53,8 @@ pub struct ScanOptions {
     pub max_steps: usize,
     /// Suppress unverified candidates in each pattern report.
     pub strict: bool,
+    /// Honor reproof:ignore comments on or immediately before a pattern line.
+    pub respect_ignores: bool,
 }
 impl Default for ScanOptions {
     fn default() -> Self {
@@ -54,6 +62,7 @@ impl Default for ScanOptions {
             language: None,
             max_steps: CheckOptions::default().max_steps,
             strict: false,
+            respect_ignores: true,
         }
     }
 }
@@ -131,6 +140,8 @@ pub struct ScanReport {
     pub diagnostics: Vec<ScanDiagnostic>,
     /// Files processed by a language adapter.
     pub files_scanned: usize,
+    /// Verified findings removed by inline comments.
+    pub suppressed: usize,
     /// Counts grouped by reason for skipping an input.
     pub skipped: BTreeMap<&'static str, usize>,
     /// Includes skipped inputs for output collision checks.
@@ -392,7 +403,8 @@ struct Source<'a> {
 enum Quoting {
     Raw,
     Normal,
-    RubySingle,
+    Single,
+    Verbatim,
     BytesRaw,
     BytesNormal,
 }
@@ -423,7 +435,7 @@ impl Source<'_> {
         parts: &[(Token, Quoting)],
         api: &str,
         raw_flags: &str,
-        flags: Flags,
+        mut flags: Flags,
         mode: MatchMode,
     ) {
         let mut decoded_pattern = String::new();
@@ -443,6 +455,26 @@ impl Source<'_> {
         let mut t = parts[0].0;
         let last = parts.last().unwrap().0;
         t.text = &self.src[t.start..last.start + last.text.len()];
+        let raw_flags = if self.lang == Php {
+            let (close, parsed) = match php_delimiters(&decoded_pattern) {
+                Ok(pair) => pair,
+                Err(msg) => return self.warn(t, msg),
+            };
+            flags = parsed;
+            let start = source_map[0].end;
+            let end = source_map[close].start;
+            let php_flags = &self.src[source_map[close].end..t.start + t.text.len()];
+            t.col += self.src[t.start..start].chars().count();
+            t.start = start;
+            t.text = &self.src[start..end];
+            decoded_pattern.truncate(close);
+            decoded_pattern.remove(0);
+            source_map.truncate(close);
+            source_map.remove(0);
+            php_flags
+        } else {
+            raw_flags
+        };
         let (end_line, end_column) = advance(t.line, t.col, t.text, self.lang);
         let storage = 2048
             + self.path.as_os_str().len()
@@ -490,7 +522,7 @@ impl Source<'_> {
             raw_flags: raw_flags.into(),
             flags,
             mode,
-            assumed_search: matches!(api, "literal" | "RegExp" | "Regexp.new")
+            assumed_search: matches!(api, "literal" | "new Regex" | "RegExp" | "Regexp.new")
                 || api.ends_with(".compile"),
             analysis,
         });
@@ -516,7 +548,20 @@ fn decode(
             chars.next_if(|(_, c)| *c == '\n');
             c = '\n';
         }
-        if !matches!(quoting, Quoting::Raw | Quoting::BytesRaw) && c == '\\' {
+        if lang == Php
+            && matches!(quoting, Quoting::Normal)
+            && c == '$'
+            && chars
+                .peek()
+                .is_some_and(|(_, next)| *next == '{' || *next == '_' || next.is_alphabetic())
+        {
+            return Err("unsupported PHP string interpolation");
+        }
+        if matches!(quoting, Quoting::Verbatim) {
+            if c == '"' {
+                chars.next_if(|(_, next)| *next == '"').ok_or(bad)?;
+            }
+        } else if !matches!(quoting, Quoting::Raw | Quoting::BytesRaw) && c == '\\' {
             let (escaped, e) = chars.next().ok_or(bad)?;
             let mut retain_escape = || {
                 result.push('\\');
@@ -529,7 +574,11 @@ fn decode(
             };
             c = match e {
                 'u' | 'U' | 'N' if quoting.bytes() => retain_escape(),
-                _ if matches!(quoting, Quoting::RubySingle) && !matches!(e, '\\' | '\'') => {
+                '\\' | '\'' if matches!(quoting, Quoting::Single) => e,
+                _ if matches!(quoting, Quoting::Single) => retain_escape(),
+                '$' if lang == Php => e,
+                'b' | '\'' | 'U' | '\r' | '\n' if lang == Php => retain_escape(),
+                'u' if lang == Php && !chars.peek().is_some_and(|(_, c)| *c == '{') => {
                     retain_escape()
                 }
                 'n' => '\n',
@@ -538,21 +587,26 @@ fn decode(
                 'b' => '\x08',
                 'f' => '\x0c',
                 '\\' | '\'' | '"' => e,
-                'a' if matches!(lang, Python | Ruby) => '\x07',
+                'a' if matches!(lang, Python | Ruby | CSharp) => '\x07',
                 'v' if lang != Java => '\x0b',
                 's' if lang == Java || lang == Ruby => ' ',
-                'e' if lang == Ruby => '\x1b',
-                '\r' | '\n' if lang != Java => {
+                'e' if matches!(lang, Ruby | Php) => '\x1b',
+                '\r' | '\n' if !matches!(lang, Java | CSharp) => {
                     if e == '\r' {
                         chars.next_if(|(_, c)| *c == '\n');
                     }
                     continue;
                 }
-                'x' | 'u' | 'U' if lang != Java && (e != 'U' || lang == Python) => {
-                    let braced =
-                        e == 'u' && lang.js() && chars.next_if(|(_, c)| *c == '{').is_some();
+                'x' | 'u' | 'U'
+                    if lang != Java && (e != 'U' || matches!(lang, Python | CSharp)) =>
+                {
+                    let braced = e == 'u'
+                        && (lang.js() || lang == Php)
+                        && chars.next_if(|(_, c)| *c == '{').is_some();
                     let count = if braced {
                         6
+                    } else if e == 'x' && lang == CSharp {
+                        4
                     } else if e == 'x' {
                         2
                     } else if e == 'u' {
@@ -565,6 +619,13 @@ fn decode(
                         if braced && j > 0 && chars.peek().is_some_and(|(_, c)| *c == '}') {
                             break;
                         }
+                        if e == 'x'
+                            && matches!(lang, CSharp | Php)
+                            && j > 0
+                            && !chars.peek().is_some_and(|(_, c)| c.is_ascii_hexdigit())
+                        {
+                            break;
+                        }
                         value = value * 16
                             + chars.next().and_then(|(_, c)| c.to_digit(16)).ok_or(bad)?;
                     }
@@ -572,7 +633,10 @@ fn decode(
                         return Err(bad);
                     }
                     // JS non-braced Unicode escapes encode UTF-16 units.
-                    if lang.js() && !braced && (0xd800..=0xdbff).contains(&value) {
+                    if (lang.js() || lang == CSharp)
+                        && !braced
+                        && (0xd800..=0xdbff).contains(&value)
+                    {
                         for expected in ['\\', 'u'] {
                             if chars.next().map(|(_, c)| c) != Some(expected) {
                                 return Err(bad);
@@ -590,7 +654,8 @@ fn decode(
                     }
                     char::from_u32(value).ok_or(bad)?
                 }
-                '0'..='7' if !lang.js() => {
+                '0' if lang == CSharp => '\0',
+                '0'..='7' if !lang.js() && lang != CSharp => {
                     let mut n = e.to_digit(8).unwrap();
                     for _ in 0..if lang == Java && n > 3 { 1 } else { 2 } {
                         if let Some((_, c)) = chars.next_if(|(_, c)| c.is_digit(8)) {
@@ -604,8 +669,8 @@ fn decode(
                 '0' if lang.js() && !chars.peek().is_some_and(|(_, c)| c.is_ascii_digit()) => '\0',
                 '\u{2028}' | '\u{2029}' if lang.js() => continue,
                 'N' if lang == Python => return Err(bad),
-                _ if lang == Python => retain_escape(),
-                _ if lang == Java || e.is_ascii_digit() => return Err(bad),
+                _ if matches!(lang, Python | Php) => retain_escape(),
+                _ if matches!(lang, Java | CSharp) || e.is_ascii_digit() => return Err(bad),
                 _ => e,
             }
         }
@@ -655,6 +720,26 @@ fn api(lang: Language, [owner, dot, name]: [&str; 3]) -> Option<String> {
         Java if dot == "." && matches!(name, "matches" | "replaceAll" | "split") => {
             Some(format!(".{name}"))
         }
+        Php if matches!(
+            name,
+            "preg_match"
+                | "preg_match_all"
+                | "preg_replace"
+                | "preg_replace_callback"
+                | "preg_split"
+                | "preg_grep"
+        ) =>
+        {
+            Some(name.into())
+        }
+        CSharp if dot == "new" && name == "Regex" => Some("new Regex".into()),
+        CSharp
+            if owner == "Regex"
+                && dot == "."
+                && matches!(name, "IsMatch" | "Match" | "Matches" | "Replace" | "Split") =>
+        {
+            Some(format!("Regex.{name}"))
+        }
         Ruby if [owner, dot, name] == ["Regexp", ".", "new"] => Some("Regexp.new".into()),
         JavaScript | TypeScript if name == "RegExp" && dot != "." => Some("RegExp".into()),
         _ => None,
@@ -662,7 +747,7 @@ fn api(lang: Language, [owner, dot, name]: [&str; 3]) -> Option<String> {
 }
 fn literal(s: Token<'_>, lang: Language) -> Option<Token<'_>> {
     let q = s.text.chars().next()?;
-    if q != '"' && (q != '\'' || lang == Java) {
+    if q != '"' && (q != '\'' || matches!(lang, Java | CSharp)) {
         return None;
     }
     let n = if lang == Python && (s.text.starts_with("\"\"\"") || s.text.starts_with("'''")) {
@@ -708,12 +793,19 @@ fn literal_parts<'a>(mut arg: &[Token<'a>], lang: Language) -> Option<Vec<(Token
             let (&token, tail) = arg.split_first()?;
             arg = tail;
             let (payload, quoting) = if let Some(payload) = literal(token, lang) {
-                let quoting = if lang == Ruby && token.text.starts_with('\'') {
-                    Quoting::RubySingle
+                let quoting = if matches!(lang, Ruby | Php) && token.text.starts_with('\'') {
+                    Quoting::Single
                 } else {
                     Quoting::Normal
                 };
                 (payload, quoting)
+            } else if lang == CSharp && token.text == "@" {
+                let (&s, rest) = arg.split_first()?;
+                if token.start + 1 != s.start {
+                    return None;
+                }
+                arg = rest;
+                (literal(s, lang)?, Quoting::Verbatim)
             } else if lang == Python {
                 let (&s, rest) = arg.split_first()?;
                 arg = rest;
@@ -736,12 +828,29 @@ fn literal_parts<'a>(mut arg: &[Token<'a>], lang: Language) -> Option<Vec<(Token
         if arg.is_empty() {
             return (depth == 0).then_some(parts);
         }
-        if lang == Ruby || arg[0].text != "+" {
+        if matches!(lang, Ruby | Php) || arg[0].text != "+" {
             return None;
         }
         arg = &arg[1..];
     }
 }
+fn php_delimiters(pattern: &str) -> Result<(usize, Flags), &'static str> {
+    let mut chars = pattern.char_indices();
+    let Some((_, delim @ ('/' | '#' | '~' | '@' | '!' | '%'))) = chars.next() else {
+        return Err("invalid or missing PHP regex delimiter");
+    };
+    while let Some((i, c)) = chars.next() {
+        if c == '\\' {
+            chars.next();
+        } else if c == delim {
+            let flags =
+                letter_flags(&pattern[i + 1..], Php).ok_or("unsupported PHP regex modifiers")?;
+            return Ok((i, flags));
+        }
+    }
+    Err("missing closing PHP regex delimiter")
+}
+
 fn letter_flags(s: &str, lang: Language) -> Option<Flags> {
     let mut f = Flags {
         multi_line: lang == Ruby,
@@ -755,10 +864,10 @@ fn letter_flags(s: &str, lang: Language) -> Option<Flags> {
         seen.push(c);
         match c {
             'i' => f.ignore_case = true,
-            'x' if lang == Ruby => f.verbose = true,
+            'x' if matches!(lang, Ruby | Php) => f.verbose = true,
             'm' if lang == Ruby => f.dot_all = true,
             'm' => f.multi_line = true,
-            's' if lang.js() => f.dot_all = true,
+            's' if lang.js() || lang == Php => f.dot_all = true,
             'g' if lang.js() => {}
             _ => return None,
         }
@@ -790,6 +899,11 @@ fn constant_flags(tokens: &[Token], lang: Language) -> Option<Flags> {
             }
             [owner, dot, name, tail @ ..] if dot.text == "." => {
                 match (lang, owner.text, name.text) {
+                    (CSharp, "RegexOptions", "None") => {}
+                    (CSharp, "RegexOptions", "IgnoreCase") => f.ignore_case = true,
+                    (CSharp, "RegexOptions", "Multiline") => f.multi_line = true,
+                    (CSharp, "RegexOptions", "Singleline") => f.dot_all = true,
+                    (CSharp, "RegexOptions", "IgnorePatternWhitespace") => f.verbose = true,
                     // Shorthand classes and case folding are already ASCII.
                     (Python, "re", "ASCII" | "A") => {}
                     (Python, "re", "VERBOSE" | "X") | (Java, "Pattern", "COMMENTS") => {
@@ -835,7 +949,8 @@ impl Source<'_> {
         if args.last().is_some_and(|a| a.is_empty()) {
             args.pop();
         }
-        let mut first = args.first().copied().unwrap_or_default();
+        let pattern_index = usize::from(self.lang == CSharp && api != "new Regex");
+        let mut first = args.get(pattern_index).copied().unwrap_or_default();
         if self.lang == Python {
             if let Some(named) = args.iter().find(|arg| starts_keyword(arg, "pattern")) {
                 first = &named[2..];
@@ -845,6 +960,8 @@ impl Source<'_> {
             return self.warn(call.open, "computed or unsupported pattern argument");
         };
         let slot = match api {
+            "Regex.Replace" => 3,
+            _ if self.lang == CSharp => pattern_index + 1,
             "re.sub" | "re.subn" => 4,
             "re.split" => 3,
             "re.compile" | "regex.compile" | "Pattern.compile" | "RegExp" | "Regexp.new" => 1,
@@ -965,7 +1082,7 @@ fn string_end(s: &str, delim: &str, lang: Language, depth: usize) -> (usize, boo
         if (matches!(c, '\r' | '\n') || slash && line_break(c, lang))
             && delim.len() == 1
             && delim != "`"
-            && lang != Ruby
+            && !matches!(lang, Ruby | Php)
         {
             return (i, false, true);
         }
@@ -1028,6 +1145,51 @@ fn jsx_len(s: &str) -> usize {
     }
     s.len()
 }
+#[derive(Default)]
+struct Ignore {
+    all: bool,
+    exponential: bool,
+    polynomial: bool,
+}
+
+impl Ignore {
+    fn parse(comment: &str) -> Option<Self> {
+        let body = if let Some(block) = comment.strip_prefix("/*") {
+            block.strip_suffix("*/")?
+        } else {
+            comment
+                .strip_prefix("//")
+                .or_else(|| comment.strip_prefix('#'))?
+        };
+        let tail = body.trim().strip_prefix("reproof:ignore")?;
+        let Some(list) = tail.strip_prefix('[') else {
+            return (tail.is_empty()
+                || tail.starts_with(char::is_whitespace) && !tail.trim_start().starts_with('['))
+            .then_some(Self {
+                all: true,
+                ..Self::default()
+            });
+        };
+        let (rules, rest) = list.split_once(']')?;
+        if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+            return None;
+        }
+        let mut ignore = Self::default();
+        for id in rules.split(',') {
+            match id.trim() {
+                "REDO-001" => ignore.exponential = true,
+                "REDO-002" => ignore.polynomial = true,
+                _ => return None,
+            }
+        }
+        Some(ignore)
+    }
+
+    fn matches(&self, id: &str) -> bool {
+        self.all || self.exponential && id == "REDO-001" || self.polynomial && id == "REDO-002"
+    }
+}
+
 fn extract(
     src: &str,
     path: &Path,
@@ -1036,6 +1198,10 @@ fn extract(
     out: &mut ScanReport,
     budget: &mut ScanBudget,
 ) {
+    let mut ignores = BTreeMap::new();
+    let first = out.occurrences.len();
+    let mut last_code = 0;
+    let slash_comments = lang.js() || matches!(lang, Java | Php | CSharp);
     let mut source = Source {
         src,
         path,
@@ -1051,7 +1217,7 @@ fn extract(
     let slash_lang = lang.js() || lang == Ruby;
     while i < src.len() {
         if source.budget.bytes == 0 || source.budget.work == 0 {
-            return;
+            break;
         }
         let s = &src[i..];
         let c = s.chars().next().unwrap();
@@ -1073,12 +1239,12 @@ fn extract(
             } else {
                 c.len_utf8()
             }
-        } else if (matches!(lang, Python | Ruby) && c == '#')
-            || ((lang.js() || lang == Java) && s.starts_with("//"))
+        } else if (matches!(lang, Python | Ruby | Php) && c == '#')
+            || (slash_comments && s.starts_with("//"))
         {
             trivia = true;
             s.find(|c| line_break(c, lang)).unwrap_or(s.len())
-        } else if (lang.js() || lang == Java) && s.starts_with("/*") {
+        } else if slash_comments && s.starts_with("/*") {
             trivia = true;
             s[2..].find("*/").map_or_else(
                 || {
@@ -1087,6 +1253,20 @@ fn extract(
                 },
                 |n| n + 4,
             )
+        } else if lang == CSharp && c == '"' && src[..i].ends_with('@') {
+            let mut n = 1;
+            loop {
+                let Some(offset) = s[n..].find('"') else {
+                    source.warn(t, "unterminated verbatim string");
+                    opaque = true;
+                    break s.len();
+                };
+                n += offset + 1;
+                if !s[n..].starts_with('"') {
+                    break n;
+                }
+                n += 1;
+            }
         } else if matches!(c, '\'' | '"') || (c == '`' && slash_lang) {
             let triple =
                 matches!(lang, Python | Java) && (s.starts_with("\"\"\"") || s.starts_with("'''"));
@@ -1153,8 +1333,25 @@ fn extract(
         (line, col) = advance(line, col, piece, lang);
         i += len;
         if trivia {
+            if options.respect_ignores && !c.is_whitespace() {
+                if let Some(ignore) = Ignore::parse(piece) {
+                    // Only a standalone comment also applies to the next line.
+                    let standalone = last_code != t.line
+                        && src[i..]
+                            .trim_start_matches(|c: char| c.is_whitespace() && !line_break(c, lang))
+                            .starts_with(|c| line_break(c, lang));
+                    let end = line + usize::from(standalone);
+                    for target in line..=end {
+                        let entry = ignores.entry(target).or_insert_with(Ignore::default);
+                        entry.all |= ignore.all;
+                        entry.exponential |= ignore.exponential;
+                        entry.polynomial |= ignore.polynomial;
+                    }
+                }
+            }
             continue;
         }
+        last_code = line;
         t.text = if opaque { "<opaque>" } else { piece };
         let word = t.text;
         let mut control = false;
@@ -1196,7 +1393,7 @@ fn extract(
         } else if matches!(word, "(" | "[" | "{") {
             if stack.len() >= 1024 {
                 source.warn(t, "delimiter nesting limit");
-                return;
+                break;
             }
             let call = if word == "(" {
                 api(lang, history).map(|name| Call {
@@ -1247,6 +1444,16 @@ fn extract(
         history.rotate_left(1);
         history[2] = word;
     }
+    // Trailing comments are only available after the call has been recorded.
+    for occurrence in &mut source.out.occurrences[first..] {
+        for (_, ignore) in ignores.range(occurrence.line..=occurrence.end_line) {
+            let report = &mut occurrence.analysis;
+            let before = report.findings.len();
+            report.findings.retain(|f| !ignore.matches(f.rule_id));
+            source.out.suppressed += before - report.findings.len();
+            report.candidates.retain(|f| !ignore.matches(f.rule_id));
+        }
+    }
     for call in stack.into_iter().filter_map(|f| f.call) {
         source.warn(call.open, "unterminated regex call")
     }
@@ -1258,6 +1465,47 @@ fn identifier(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn php_escaped_delimiters() {
+        assert_eq!(php_delimiters(r"/a\/b/i").unwrap().0, 5);
+        assert_eq!(php_delimiters(r"#a\\#m").unwrap().0, 4);
+        for invalid in ["", "a", "/", r"/a\/", "#a/", "/x/z"] {
+            assert!(php_delimiters(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn csharp_verbatim_source_spans() {
+        let token = Token {
+            text: r#"\d""α"#,
+            start: 10,
+            line: 1,
+            col: 11,
+        };
+        let mut spans = vec![];
+        let mut decoded = String::new();
+        decode(token, CSharp, Quoting::Verbatim, &mut decoded, &mut spans).unwrap();
+        assert_eq!(decoded, "\\d\"α");
+        assert_eq!((spans[2].start, spans[2].end), (12, 14));
+        assert_eq!(spans.len(), decoded.len());
+    }
+
+    #[test]
+    fn ignore_requires_complete_directive() {
+        for suffix in [
+            "d",
+            "[]",
+            "[REDO-001",
+            "[REDO-003]",
+            "[REDO-001,]",
+            " [REDO-002]",
+        ] {
+            assert!(Ignore::parse(&format!("# reproof:ignore{suffix}")).is_none());
+        }
+        let ignore = Ignore::parse("// reproof:ignore[REDO-002] bounded input").unwrap();
+        assert!(ignore.matches("REDO-002"));
+        assert!(!ignore.matches("REDO-001"));
+    }
 
     #[test]
     fn aggregate_limits_report_partial_coverage() {

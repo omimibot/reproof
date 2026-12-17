@@ -113,11 +113,33 @@ reproof check <PATTERN> [--flags imsx] [--mode search|start|full]
               [--fail-on low|medium|high|critical] [--min-complexity poly|exp]
               [--output FILE]
 
-reproof scan <PATHS...> [--lang auto|py|js|ts|java|rb]
+reproof scan <PATHS...> [--lang auto|py|js|ts|java|rb|php|cs] [--no-ignore]
              [--format text|json|sarif] [--max-steps N] [--strict]
              [--fail-on low|medium|high|critical] [--min-complexity poly|exp]
              [--output FILE]
 ```
+
+### Inline suppressions
+
+Place a directive at the start of a source comment on the pattern line or on the line immediately above it. Use the language’s usual comment syntax.
+
+```python
+# reproof:ignore[REDO-001] Input is limited to eight characters.
+short_code = re.compile(r"^(a+)+$")
+```
+
+```csharp
+var code = new Regex(@"^(a+)+$"); // reproof:ignore
+```
+
+```php
+/* reproof:ignore[REDO-001,REDO-002] */
+preg_match('/^a+a+$/', $value);
+```
+
+A bare directive suppresses all rules. A bracketed list suppresses only the listed rules. Trailing comments apply only to their own line. Suppressed findings are excluded from text, JSON, SARIF and exit status. The text summary counts them, and scan diagnostics remain visible.
+
+Run `reproof scan . --no-ignore` to audit all patterns. Library callers can set `ScanOptions::respect_ignores` to `false`. The separate `--strict` flag hides unverified candidates.
 
 ### Exit Codes
 
@@ -148,8 +170,14 @@ reproof scan <PATHS...> [--lang auto|py|js|ts|java|rb]
 | **JavaScript / TypeScript** | `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.tsx` | Context-aware `/pattern/flags` regex literals (distinguished from `/` division) and `new RegExp("...", "flags")` |
 | **Java** | `.java` | `Pattern.compile`, `.matches`, `.replaceAll`, `.split` with Java string unescaping & `Pattern` flag constants |
 | **Ruby** | `.rb` | Context-aware `/pattern/flags` literals and `Regexp.new("...")` |
+| **PHP** | `.php`, `.phtml` | `preg_match`, `preg_match_all`, `preg_replace`, `preg_replace_callback`, `preg_split` and `preg_grep` |
+| **C#** | `.cs` | `new Regex`, `Regex.IsMatch`, `Regex.Match`, `Regex.Matches`, `Regex.Replace` and `Regex.Split` |
 
-The scanner joins adjacent Python literals and strings joined by `+` in Python, Java, JavaScript and TypeScript. Python bytes and text literals cannot be mixed.
+PHP patterns can use single or double quotes, the delimiters `/`, `#`, `~`, `@`, `!` or `%`, and the modifiers `i`, `m`, `s` and `x`. Missing or invalid delimiters produce scan diagnostics.
+
+C# patterns can use regular strings or verbatim strings such as `@"\d+"`. The scanner recognizes `RegexOptions.IgnoreCase`, `Multiline`, `Singleline` and `IgnorePatternWhitespace`, including combinations with `|`.
+
+The scanner joins adjacent Python literals and strings joined by `+` in Python, Java, JavaScript, TypeScript and C#. Python bytes and text literals cannot be mixed.
 
 Use `{,n}` for zero to *n* repetitions. Verbose mode (`--flags x` or `(?x)`) ignores unescaped ASCII whitespace and `#` comments outside character classes. The scanner recognizes Python `re.VERBOSE` or `re.X`, Java `Pattern.COMMENTS`, and Ruby `/x` or `Regexp::EXTENDED`.
 

@@ -10,7 +10,7 @@ use std::{
 };
 
 const CHECK: &str = "reproof check <PATTERN> [--flags imsx] [--mode search|start|full]";
-const SCAN: &str = "reproof scan <PATHS...> [--lang auto|py|js|ts|java|rb]";
+const SCAN: &str = "reproof scan <PATHS...> [--lang auto|py|js|ts|java|rb|php|cs] [--no-ignore]";
 const COMMON: &str = "Options: [--format text|json|sarif] [--max-steps N] [--strict]
   [--fail-on low|medium|high|critical] [--min-complexity poly|exp] [--output FILE]
 Use --key=value or --key value. Use -- before operands that begin with a dash. Step range is 1..=10000000.";
@@ -82,6 +82,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8, String> {
         threshold: 0,
         exp: false,
     };
+    let mut respect_ignores = true;
     let mut operands = vec![];
     let mut used = std::collections::HashSet::new();
     while let Some(a) = args.next() {
@@ -109,6 +110,10 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8, String> {
         };
         if !used.insert(key.to_owned()) {
             return Err(format!("duplicate option {key}"));
+        }
+        if scan && key == "--no-ignore" && inline.is_none() {
+            respect_ignores = false;
+            continue;
         }
         if key == "--strict" && inline.is_none() {
             opt.check.strict = true;
@@ -157,6 +162,8 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8, String> {
                     "ts" => Some(Language::TypeScript),
                     "java" => Some(Language::Java),
                     "rb" => Some(Language::Ruby),
+                    "php" => Some(Language::Php),
+                    "cs" | "csharp" => Some(Language::CSharp),
                     _ => return Err(invalid()),
                 }
             }
@@ -198,6 +205,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8, String> {
                 language: opt.language,
                 max_steps: opt.check.max_steps,
                 strict: opt.check.strict,
+                respect_ignores,
             },
         );
         for diagnostic in result.diagnostics.iter().filter(|d| d.fatal) {

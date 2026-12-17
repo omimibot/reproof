@@ -490,7 +490,10 @@ impl<'a> Report<'a> {
                 "Files scanned: {}  Skipped: {:?}",
                 scan.files_scanned, scan.skipped
             )
-            .unwrap()
+            .unwrap();
+            if scan.suppressed > 0 {
+                writeln!(s, "Suppressed: {}", scan.suppressed).unwrap();
+            }
         }
         write!(
             s,
