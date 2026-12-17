@@ -58,7 +58,7 @@ jobs:
             rust: "1.75.0"
           - os: windows-latest
             rust: stable
-          - os: macos-latest
+          - os: macos-15
             rust: stable
     steps:
       - uses: actions/checkout@v4
